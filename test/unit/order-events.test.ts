@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import handler from "../../functions/order-events";
-import { sendcloudSyncHash } from "../../functions/lib/shipments";
+import { restoreDeliveredQuantities, sendcloudSyncHash } from "../../functions/lib/shipments";
 import { createMockRequest } from "../helpers/mock-request";
 import { SETTINGS, jsonResponse, makeOrder, routeGet } from "../helpers/fixtures";
 
@@ -1148,6 +1148,47 @@ describe("order-events", () => {
     expect(put).toHaveBeenCalledWith("/orders/order_1", {
       $app: { sendcloud: { sendcloud_sync_hash: await sendcloudSyncHash(order), sendcloud_error: null } },
     });
+  });
+
+  it("does not note a label change after the quantity repair stores the new sync hash", async () => {
+    const open: any = makeOrder({
+      $app: {
+        sendcloud: {
+          sendcloud_order_id: 669,
+          sendcloud_parcel_id: 5001,
+          sendcloud_status_id: 1000,
+        },
+      },
+    });
+    open.$app.sendcloud.sendcloud_sync_hash = await sendcloudSyncHash(open);
+    const clobbered: any = makeOrder({
+      $app: open.$app,
+      items: [{ ...open.items[0], quantity_delivered: 0, quantity_shipment_deliverable: 2 }],
+      shipments: { results: [{ id: "ship_1", items: [{ order_item_id: "item_1", quantity: 2 }] }] },
+    });
+    const repairPut = vi.fn().mockResolvedValue({});
+    await restoreDeliveredQuantities(
+      { get: async () => clobbered, put: repairPut } as any,
+      "order_1",
+      (values) => ({ $app: { sendcloud: values } }),
+    );
+
+    const repair = repairPut.mock.calls[0][1];
+    const repaired = {
+      ...clobbered,
+      items: [{ ...clobbered.items[0], quantity_delivered: 2, quantity_shipment_deliverable: 0 }],
+      $app: {
+        sendcloud: { ...clobbered.$app.sendcloud, sendcloud_sync_hash: repair.$app.sendcloud.sendcloud_sync_hash },
+      },
+    };
+    expect(repair.$app.sendcloud.sendcloud_sync_hash).toBe(await sendcloudSyncHash(repaired));
+    expect(repair.$app.sendcloud.sendcloud_note).toBeUndefined();
+
+    const { req, put } = orderUpdatedRequest(repaired, { data: { items: repair.items } });
+    await handler(req);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
   });
 });
 

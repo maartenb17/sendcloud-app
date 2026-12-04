@@ -3,6 +3,7 @@ import { post } from "../../functions/sendcloud-webhook";
 import { createMockRequest } from "../helpers/mock-request";
 import { SETTINGS, hmacHex, makeOrder, routeGet } from "../helpers/fixtures";
 import { toPythonJson } from "../../functions/lib/sendcloud";
+import { sendcloudSyncHash } from "../../functions/lib/shipments";
 
 const PARCEL = {
   id: 5001,
@@ -412,8 +413,13 @@ describe("sendcloud-webhook", () => {
 
     await expect(post(req)).resolves.toEqual({ received: true, order_found: true, updated: true });
 
+    const repaired = {
+      ...clobbered,
+      items: [{ ...clobbered.items[0], quantity_delivered: 2, quantity_shipment_deliverable: 0 }],
+    };
     expect(put).toHaveBeenLastCalledWith("/orders/order_1", {
       items: [{ id: "item_1", quantity_delivered: 2 }],
+      $app: { sendcloud: { sendcloud_sync_hash: await sendcloudSyncHash(repaired) } },
     });
   });
 
@@ -440,8 +446,13 @@ describe("sendcloud-webhook", () => {
     await post(req);
 
     expect(postFn).not.toHaveBeenCalled();
+    const repaired = {
+      ...clobbered,
+      items: [{ ...clobbered.items[0], quantity_delivered: 2, quantity_shipment_deliverable: 0 }],
+    };
     expect(put).toHaveBeenLastCalledWith("/orders/order_1", {
       items: [{ id: "item_1", quantity_delivered: 2 }],
+      $app: { sendcloud: { sendcloud_sync_hash: await sendcloudSyncHash(repaired) } },
     });
   });
 
@@ -462,8 +473,13 @@ describe("sendcloud-webhook", () => {
 
     await expect(post(req)).resolves.toMatchObject({ updated: false });
     expect(put).toHaveBeenCalledTimes(1);
+    const repaired = {
+      ...clobbered,
+      items: [{ ...clobbered.items[0], quantity_delivered: 2, quantity_shipment_deliverable: 0 }],
+    };
     expect(put).toHaveBeenCalledWith("/orders/order_1", {
       items: [{ id: "item_1", quantity_delivered: 2 }],
+      $app: { sendcloud: { sendcloud_sync_hash: await sendcloudSyncHash(repaired) } },
     });
   });
 

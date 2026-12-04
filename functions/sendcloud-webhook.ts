@@ -127,7 +127,7 @@ export async function post(req: SwellRequest) {
   ) {
     console.log(`Sendcloud: skipped out-of-order update for parcel ${parcel.id}`);
     // the attempt that saved the status may have been retried after its quantity repair failed
-    await restoreDeliveredQuantities(swell, order.id);
+    await restoreDeliveredQuantities(swell, order.id, (values) => req.appValues(values));
     return { received: true, order_found: true, updated: false };
   }
 
@@ -185,7 +185,7 @@ export async function post(req: SwellRequest) {
   // existed. A second webhook for the same parcel can save that older copy last and leave the
   // shipment in place with nothing delivered. Whichever webhook finishes last puts the quantities back.
   if (!isCanceled) {
-    await restoreDeliveredQuantities(swell, order.id);
+    await restoreDeliveredQuantities(swell, order.id, (values) => req.appValues(values));
   }
 
   // tracking is saved; an error response lets the shipment be retried by a resent or the next webhook
