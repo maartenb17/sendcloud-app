@@ -397,6 +397,76 @@ describe("sendcloud-webhook", () => {
     expect(values.sendcloud_note).toBeUndefined();
   });
 
+  it("writes the shipment quantities again when a concurrent save left them uncounted", async () => {
+    const order = makeOrder({ $app: { sendcloud: { sendcloud_order_id: "sc_1" } } });
+    const clobbered = makeOrder({
+      items: [{ ...order.items[0], quantity_delivered: 0, quantity_shipment_deliverable: 2 }],
+      shipments: { results: [{ id: "shipment_1", items: [{ order_item_id: "item_1", quantity: 2 }] }] },
+    });
+    const { req, put } = await setup({ order });
+    (req.swell.get as any).mockImplementation(async (url: string) => {
+      if (url === "/orders") return { results: [order] };
+      if (url === "/orders/order_1") return clobbered;
+      return null;
+    });
+
+    await expect(post(req)).resolves.toEqual({ received: true, order_found: true, updated: true });
+
+    expect(put).toHaveBeenLastCalledWith("/orders/order_1", {
+      items: [{ id: "item_1", quantity_delivered: 2 }],
+    });
+  });
+
+  it("restores quantities from the status webhook that has no label yet", async () => {
+    const order = makeOrder({ $app: { sendcloud: { sendcloud_order_id: "sc_1" } } });
+    const clobbered = makeOrder({
+      items: [{ ...order.items[0], quantity_delivered: 0 }],
+      shipments: { results: [{ items: [{ order_item_id: "item_1", quantity: 2 }] }] },
+    });
+    const { req, put, post: postFn } = await setup({
+      order,
+      payload: {
+        action: "parcel_status_changed",
+        timestamp: 1000,
+        parcel: { ...PARCEL, tracking_number: "", status: { id: 1001, message: "Being announced" } },
+      },
+    });
+    (req.swell.get as any).mockImplementation(async (url: string) => {
+      if (url === "/orders") return { results: [order] };
+      if (url === "/orders/order_1") return clobbered;
+      return null;
+    });
+
+    await post(req);
+
+    expect(postFn).not.toHaveBeenCalled();
+    expect(put).toHaveBeenLastCalledWith("/orders/order_1", {
+      items: [{ id: "item_1", quantity_delivered: 2 }],
+    });
+  });
+
+  it("restores quantities when a late webhook is otherwise skipped", async () => {
+    const order = makeOrder({
+      $app: { sendcloud: { sendcloud_parcel_id: 5001, sendcloud_status_timestamp: 2000 } },
+    });
+    const clobbered = makeOrder({
+      items: [{ ...order.items[0], quantity_delivered: 0 }],
+      shipments: { results: [{ items: [{ order_item_id: "item_1", quantity: 2 }] }] },
+    });
+    const { req, put } = await setup({ order });
+    (req.swell.get as any).mockImplementation(async (url: string) => {
+      if (url === "/orders") return { results: [order] };
+      if (url === "/orders/order_1") return clobbered;
+      return null;
+    });
+
+    await expect(post(req)).resolves.toMatchObject({ updated: false });
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledWith("/orders/order_1", {
+      items: [{ id: "item_1", quantity_delivered: 2 }],
+    });
+  });
+
   it("clears the shipment status and note when the parcel is canceled", async () => {
     const { req, put } = await setup({
       payload: { action: "parcel_status_changed", parcel: { ...PARCEL, status: { id: 2000, message: "Cancelled" } } },

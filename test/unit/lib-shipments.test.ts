@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ItemsAlreadyShipped, ShipmentPending, createSwellShipment, itemsShippedNote } from "../../functions/lib/shipments";
+import { ItemsAlreadyShipped, ShipmentPending, createSwellShipment, deliveredQuantityUpdates, itemsShippedNote } from "../../functions/lib/shipments";
 import { makeOrder } from "../helpers/fixtures";
 
 const PARCEL = { id: 5001, tracking_number: "3SABCD123", carrier: { code: "postnl" }, shipment: { id: 8, name: "PostNL Standard" } };
@@ -213,5 +213,58 @@ describe("createSwellShipment", () => {
 
   it("explains the note", () => {
     expect(itemsShippedNote("nothing left to ship")).toContain("(nothing left to ship). Cancel the label in Sendcloud");
+  });
+});
+
+describe("deliveredQuantityUpdates", () => {
+  it("puts a shipment's quantities back when the order still has them to deliver", () => {
+    const order: any = makeOrder();
+    order.shipments = { results: [{ id: "ship_1", items: [{ order_item_id: "item_1", quantity: 2 }] }] };
+
+    expect(deliveredQuantityUpdates(order)).toEqual([{ id: "item_1", quantity_delivered: 2 }]);
+  });
+
+  it("leaves an order whose quantities already match the shipment", () => {
+    const order: any = makeOrder();
+    order.items[0].quantity_delivered = 2;
+    order.shipments = { results: [{ items: [{ order_item_id: "item_1", quantity: 2 }] }] };
+
+    expect(deliveredQuantityUpdates(order)).toEqual([]);
+  });
+
+  it("ignores a canceled shipment and does not lower a quantity already delivered", () => {
+    const order: any = makeOrder();
+    order.items[0].quantity_delivered = 1;
+    order.shipments = {
+      results: [
+        { canceled: true, items: [{ order_item_id: "item_1", quantity: 2 }] },
+        { items: [{ order_item_id: "item_1", quantity: 1 }] },
+      ],
+    };
+
+    expect(deliveredQuantityUpdates(order)).toEqual([]);
+  });
+
+  it("marks a bundle delivered once every component is on a shipment", () => {
+    const order = bundleOrder();
+    order.shipments = [
+      {
+        items: [
+          { order_item_id: "pack", bundle_item_id: "pouch", quantity: 4 },
+          { order_item_id: "pack", bundle_item_id: "card", quantity: 1 },
+        ],
+      },
+    ];
+
+    expect(deliveredQuantityUpdates(order)).toEqual([
+      {
+        id: "pack",
+        quantity_delivered: 1,
+        bundle_items: [
+          { id: "pouch", quantity_delivered: 4 },
+          { id: "card", quantity_delivered: 1 },
+        ],
+      },
+    ]);
   });
 });

@@ -321,3 +321,89 @@ export async function createSwellShipment(
   }
   return shipment.id;
 }
+
+function shipmentList(order: any): any[] {
+  const shipments = order?.shipments;
+  if (Array.isArray(shipments)) return shipments;
+  if (Array.isArray(shipments?.results)) return shipments.results;
+  return [];
+}
+
+// units already on a shipment that still counts, per order line; bundle components stay apart from the parent
+function shippedQuantities(order: any): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const shipment of shipmentList(order)) {
+    if (shipment?.canceled) continue;
+    for (const item of shipment.items || []) {
+      if (!item?.order_item_id) continue;
+      const quantity = Number(item.quantity) || 0;
+      if (quantity <= 0) continue;
+      const key = lineKey(item);
+      totals.set(key, (totals.get(key) || 0) + quantity);
+    }
+  }
+  return totals;
+}
+
+// delivered quantity to store: never below what is already delivered, never above what was ordered
+function coveredQuantity(record: any, shipped: number): number {
+  const current = Number(record?.quantity_delivered) || 0;
+  if (!(shipped > 0)) return current;
+  const ordered = Number(record?.quantity_total) || Number(record?.quantity) || shipped;
+  return Math.max(current, Math.min(shipped, ordered > 0 ? ordered : shipped));
+}
+
+function componentTotal(child: any): number {
+  return Number(child?.quantity_total) || Number(child?.quantity) || 0;
+}
+
+// item patches that put a shipment's quantities back onto the order.
+// an order save that overlapped creating the shipment keeps the shipment and drops these quantities.
+export function deliveredQuantityUpdates(order: any): { id: string; quantity_delivered?: number; bundle_items?: { id: string; quantity_delivered: number }[] }[] {
+  const shipped = shippedQuantities(order);
+  if (!shipped.size) return [];
+
+  const updates = [];
+  for (const item of order?.items || []) {
+    if (!item?.id) continue;
+    const children = bundleChildren(item);
+    if (children.length) {
+      let changed = false;
+      const bundleItems = children.map((child: any) => {
+        const key = lineKey({ order_item_id: item.id, bundle_item_id: child.id });
+        const next = coveredQuantity(child, shipped.get(key) || 0);
+        if (next !== (Number(child?.quantity_delivered) || 0)) changed = true;
+        return { id: child.id, quantity_delivered: next };
+      });
+      const allCovered = children.every((child: any) => {
+        const total = componentTotal(child);
+        const key = lineKey({ order_item_id: item.id, bundle_item_id: child.id });
+        return total > 0 && (shipped.get(key) || 0) >= total;
+      });
+      const parentCurrent = Number(item.quantity_delivered) || 0;
+      const parentNext = allCovered ? Math.max(parentCurrent, Number(item.quantity) || 0) : parentCurrent;
+      if (!changed && parentNext === parentCurrent) continue;
+      updates.push({
+        id: item.id,
+        ...(parentNext !== parentCurrent ? { quantity_delivered: parentNext } : {}),
+        bundle_items: bundleItems,
+      });
+      continue;
+    }
+
+    const next = coveredQuantity(item, shipped.get(String(item.id)) || 0);
+    if (next > (Number(item.quantity_delivered) || 0)) {
+      updates.push({ id: item.id, quantity_delivered: next });
+    }
+  }
+  return updates;
+}
+
+// the last status webhook to finish calls this, so its write wins over the one that cleared the quantities
+export async function restoreDeliveredQuantities(swell: SwellAPI, orderId: string): Promise<void> {
+  const order: any = await swell.get(`/orders/${orderId}`, { expand: ['shipments'] });
+  const items = deliveredQuantityUpdates(order);
+  if (!items.length) return;
+  await swell.put(`/orders/${orderId}`, { items });
+  console.log(`Sendcloud: restored delivered quantities for order ${order?.number || orderId}`);
+}

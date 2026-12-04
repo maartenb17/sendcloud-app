@@ -15,6 +15,7 @@ import {
   ShipmentPending,
   createSwellShipment,
   itemsShippedNote,
+  restoreDeliveredQuantities,
 } from './lib/shipments';
 
 export const config: SwellConfig = {
@@ -125,6 +126,8 @@ export async function post(req: SwellRequest) {
     payload.timestamp < appData.sendcloud_status_timestamp
   ) {
     console.log(`Sendcloud: skipped out-of-order update for parcel ${parcel.id}`);
+    // the attempt that saved the status may have been retried after its quantity repair failed
+    await restoreDeliveredQuantities(swell, order.id);
     return { received: true, order_found: true, updated: false };
   }
 
@@ -177,6 +180,13 @@ export async function post(req: SwellRequest) {
   }
 
   await swell.put(`/orders/${order.id}`, req.appValues(values));
+
+  // the status save and the shipment are written together, from an order read before the shipment
+  // existed. A second webhook for the same parcel can save that older copy last and leave the
+  // shipment in place with nothing delivered. Whichever webhook finishes last puts the quantities back.
+  if (!isCanceled) {
+    await restoreDeliveredQuantities(swell, order.id);
+  }
 
   // tracking is saved; an error response lets the shipment be retried by a resent or the next webhook
   if (pendingError) {
