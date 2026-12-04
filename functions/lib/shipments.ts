@@ -399,11 +399,46 @@ export function deliveredQuantityUpdates(order: any): { id: string; quantity_del
   return updates;
 }
 
-// the last status webhook to finish calls this, so its write wins over the one that cleared the quantities
-export async function restoreDeliveredQuantities(swell: SwellAPI, orderId: string): Promise<void> {
+// Swell recomputes quantity_shipment_deliverable from quantity_delivered; the sync hash reads that field
+function applyDeliveredQuantity(record: any, nextDelivered: number): void {
+  const current = Number(record?.quantity_delivered) || 0;
+  const delta = nextDelivered - current;
+  record.quantity_delivered = nextDelivered;
+  if (!(delta > 0) || record?.quantity_shipment_deliverable == null || record.quantity_shipment_deliverable === '') return;
+  const left = Number(record.quantity_shipment_deliverable);
+  if (!Number.isFinite(left)) return;
+  record.quantity_shipment_deliverable = Math.max(0, left - delta);
+}
+
+// the order order.updated will read after the quantity write, so its hash matches and no label note is stored
+function orderAfterDeliveredQuantities(order: any, updates: { id: string; quantity_delivered?: number; bundle_items?: { id: string; quantity_delivered: number }[] }[]): any {
+  const copy = JSON.parse(JSON.stringify(order));
+  const byId = new Map(updates.map((update) => [String(update.id), update]));
+  for (const item of copy?.items || []) {
+    const update = item?.id ? byId.get(String(item.id)) : undefined;
+    if (!update) continue;
+    if (update.quantity_delivered !== undefined) applyDeliveredQuantity(item, update.quantity_delivered);
+    const children = new Map((update.bundle_items || []).map((child) => [String(child.id), child.quantity_delivered]));
+    for (const child of item?.bundle_items || []) {
+      const next = child?.id ? children.get(String(child.id)) : undefined;
+      if (next === undefined) continue;
+      applyDeliveredQuantity(child, next);
+    }
+  }
+  return copy;
+}
+
+// the last status webhook to finish calls this, so its write wins over the one that cleared the quantities.
+// the hash goes in the same write: a later put would be too late, because order.updated already compared the old hash
+export async function restoreDeliveredQuantities(
+  swell: SwellAPI,
+  orderId: string,
+  appValues: (data: Record<string, any>) => any,
+): Promise<void> {
   const order: any = await swell.get(`/orders/${orderId}`, { expand: ['shipments'] });
   const items = deliveredQuantityUpdates(order);
   if (!items.length) return;
-  await swell.put(`/orders/${orderId}`, { items });
+  const sendcloud_sync_hash = await sendcloudSyncHash(orderAfterDeliveredQuantities(order, items));
+  await swell.put(`/orders/${orderId}`, { items, ...appValues({ sendcloud_sync_hash }) });
   console.log(`Sendcloud: restored delivered quantities for order ${order?.number || orderId}`);
 }
